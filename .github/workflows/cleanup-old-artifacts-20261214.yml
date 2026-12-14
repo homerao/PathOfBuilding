@@ -1,0 +1,43 @@
+name: Authorized one-time old artifact cleanup
+on:
+  push:
+    branches: [maintenance/artifact-cleanup-20261214]
+    paths: [.github/workflows/cleanup-old-artifacts-20261214.yml]
+permissions:
+  actions: write
+  contents: read
+jobs:
+  cleanup:
+    if: github.repository == 'homerao/PathOfBuilding'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Remove old Actions artifacts only
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const cutoff = Date.parse('2026-12-14T00:00:00Z');
+            const list = () => github.paginate(github.rest.actions.listArtifactsForRepo, {...context.repo, per_page:100});
+            let deleted = 0, bytes = 0;
+            const seen = new Set();
+            for (let round = 0; round < 5; round++) {
+              const old = (await list()).filter(a => Date.parse(a.created_at) < cutoff);
+              if (!old.length) break;
+              for (const a of old) {
+                if (seen.has(a.id)) continue;
+                try {
+                  await github.rest.actions.deleteArtifact({...context.repo, artifact_id:a.id});
+                  deleted++;
+                  bytes += a.size_in_bytes;
+                  core.info('Deleted ' + a.id + ' ' + a.name);
+                } catch (e) {
+                  if (e.status !== 404) throw e;
+                }
+                seen.add(a.id);
+              }
+              if (round < 4) await new Promise(resolve => setTimeout(resolve, 5000));
+            }
+            core.info('Deleted artifacts: ' + deleted + '; bytes: ' + bytes);
+            const remaining = (await list()).filter(a => Date.parse(a.created_at) < cutoff);
+            core.info('Remaining old artifacts: ' + remaining.length);
+            if (remaining.length) core.setFailed('Old artifact entries remain; inspect listing and retry after refresh.');
